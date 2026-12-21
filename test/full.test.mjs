@@ -39,8 +39,8 @@ test("full ping/info and shared raw submissions retain parameters and output for
   assert.deepEqual(bridge.calls.at(-1).params, { buttons: ["A"], frames: 1, release_frames: 1 });
   assert.equal(await call("mgba_press_buttons", { buttons: ["Down", "B"], frames: 2, release_frames: 3 }), "Queued press: Down+B (hold 2f, release 3f). Queue size: 2");
   assert.deepEqual(bridge.calls.at(-1).params, { buttons: ["Down", "B"], frames: 2, release_frames: 3 });
-  assert.equal(await call("mgba_press_sequence", { presses: ["A"], wait: false }), "Queued 1 press(es), 2 frames. Queue size: 3");
-  assert.deepEqual(bridge.calls.at(-1).params, { presses: ["A"] });
+  assert.equal(await call("mgba_press_sequence", { presses: ["A"], wait: false }), "Queued 1 press(es), 11 frames. Queue size: 3");
+  assert.deepEqual(bridge.calls.at(-1).params, { presses: ["A"], frames: 3, release_frames: 8 });
   assert.equal(await call("mgba_press_sequence", { presses: ["B", { buttons: ["Left"], frames: 2 }], frames: 3, release_frames: 4 }), "Executed 2 press(es) over 13 frames.");
   assert.deepEqual(bridge.calls.findLast(c => c.method === "press_sequence").params, { presses: ["B", { buttons: ["Left"], frames: 2 }], frames: 3, release_frames: 4 });
   assert.equal(bridge.calls.some(c => c.method === "vision_claim"), false);

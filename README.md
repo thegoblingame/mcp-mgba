@@ -138,6 +138,8 @@ The server speaks standard MCP over stdio. Run `mcp-mgba` (or `node dist/index.j
 |-------------|---------------|------------------------|
 | `MGBA_HOST` | `127.0.0.1`   | Bridge host to dial    |
 | `MGBA_PORT` | `8765`        | Bridge port to dial    |
+| `MGBA_SCREENSHOT_DIR` | system temp | Folder for screenshots taken without a path; the server names them `<prefix><NNNN>[_<label>].png` |
+| `MGBA_SCREENSHOT_PREFIX` | *(empty)* | Start of those file names, e.g. `s03_` |
 
 ## Tools
 

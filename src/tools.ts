@@ -6,10 +6,15 @@ import {
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { MgbaClient } from "./mgba.js";
 import { FE7_TOOLS, handleFe7 } from "./fe7.js";
-import { VALID_KEYS, submitButtons, submitSequence } from "./input.js";
-import { screenshotResult } from "./screenshot.js";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { VALID_KEYS, expandPresses, submitButtons, submitSequence } from "./input.js";
+import { autoScreenshotTarget, pressScreenshotTarget, screenshotResult } from "./screenshot.js";
+
+// mgba_press_sequence timing when the caller gives none. The bridge's own default is a
+// 1-frame tap with a 1-frame gap, which Fire Emblem's menus and map cursor drop often enough
+// that callers ended up spelling out a hold of 2-3 frames and a gap of 8 or more on nearly
+// every call. These are the values they settled on.
+const SEQUENCE_HOLD_FRAMES = 3;
+const SEQUENCE_RELEASE_FRAMES = 8;
 
 // Address-space cheat sheets (used in tool descriptions). The bridge works on
 // any platform mGBA supports; users running GB/GBC ROMs need a different map.
@@ -513,10 +518,11 @@ const TOOLS: Tool[] = [
     description:
       "PURPOSE: Queue an entire ordered sequence of button presses in a single call, and by default wait until the whole sequence has finished executing before returning. " +
       "USAGE: Prefer this over repeated mgba_press_buttons calls for ANY multi-press action — menu navigation, dialogue advancement, movement paths, combos. Each press via mgba_press_buttons costs a full round-trip, so an 8-press menu sequence takes seconds of real time and the emulator sits idle between presses; here the whole sequence costs one round-trip and executes back-to-back at frame cadence. " +
-      "Entries are either a bare button name for the common single-button case ([\"A\",\"Right\",\"Up\",\"Up\",\"A\"]) or an object for combos and per-step timing ({\"buttons\":[\"Down\",\"B\"],\"frames\":4}); the two forms can be mixed in one sequence. Set `frames`/`release_frames` at the top level to change the default timing for every entry. " +
+      "Entries are a bare button name for the common single-button case ([\"A\",\"Right\",\"Up\",\"Up\",\"A\"]), a button name with a number of frames to wait after that press (\"A:40\" presses A, then leaves every button released for 40 frames before the next press, or before the call returns if it is the last), or an object for combos and per-step hold time ({\"buttons\":[\"Down\",\"B\"],\"frames\":4}); the forms can be mixed in one sequence. Set `frames`/`release_frames` at the top level to change the default timing for every entry. " +
       "Because it waits for completion by default, a following mgba_screenshot or memory read is guaranteed to observe the post-sequence state rather than catching the ROM mid-sequence — set `wait` false only for fire-and-forget input. " +
-      "BEHAVIOR: Modifies the bridge's input queue; presses fire on mGBA's frame callback in the order given. The ENTIRE sequence is validated before anything is queued, so an invalid button name at step 7 leaves the emulator untouched rather than half-executing steps 1-6. With `wait` true (default) the call polls the bridge until the queue drains, then returns; if the timeout expires first it returns normally and reports how many presses are still pending (the usual cause is paused emulation — the frame callback isn't running, so the queue can't drain). Note that presses already queued by earlier calls execute first, and their frames count toward the drain. Returns an error for an unknown button name, an empty sequence, more than 256 entries, or frames/release_frames below 1. " +
-      `RETURNS: Single line reporting the number of presses executed (or queued) and the total emulator frames consumed.\n\nValid button names: ${VALID_KEYS.join(", ")}.`,
+      "BEHAVIOR: Modifies the bridge's input queue; presses fire on mGBA's frame callback in the order given. The ENTIRE sequence is validated before anything is queued, so an invalid button name at step 7 leaves the emulator untouched rather than half-executing steps 1-6. With `wait` true (default) the call polls the bridge until the queue drains, then returns; if the timeout expires first it returns normally and reports how many presses are still pending (the usual cause is paused emulation — the frame callback isn't running, so the queue can't drain). Note that presses already queued by earlier calls execute first, and their frames count toward the drain. Returns an error for an unknown button name, a malformed entry, an empty sequence, more than 256 entries, or frames/release_frames below 1. " +
+      "Pass `screenshot` to also take a screenshot once the sequence has finished, so pressing and then looking costs one call instead of two: `true` lets the server name and number the file as mgba_screenshot does, a short label does the same and adds the label to the name, and a PNG path saves to that path. " +
+      `RETURNS: Single line reporting the number of presses executed (or queued) and the total emulator frames consumed; with \`screenshot\`, the same line ends with 'Screenshot: FILE' and the inline image follows.\n\nValid button names: ${VALID_KEYS.join(", ")}.`,
     inputSchema: {
       type: "object",
       required: ["presses"],
@@ -527,7 +533,7 @@ const TOOLS: Tool[] = [
           maxItems: 256,
           items: {
             oneOf: [
-              { type: "string", enum: VALID_KEYS, description: "A single button pressed on its own, using the sequence-level default timing." },
+              { type: "string", pattern: `^(${VALID_KEYS.join("|")})(:[1-9][0-9]*)?$`, description: "A single button pressed on its own, using the sequence-level default timing: \"A\". Add a colon and a number to wait that many frames after this press instead of the default: \"A:40\"." },
               {
                 type: "object",
                 required: ["buttons"],
@@ -553,21 +559,21 @@ const TOOLS: Tool[] = [
             ],
           },
           description:
-            "Ordered list of presses, executed front to back. Mix bare button names (single-button presses) with objects (combos or custom timing) freely — e.g. [\"A\",\"Right\",{\"buttons\":[\"Down\",\"B\"],\"frames\":4},\"A\"]. Repeating the same name produces distinct presses, not one long hold, because release frames separate them.",
+            "Ordered list of presses, executed front to back. Mix button names, with or without a wait (\"A\", \"A:40\"), and objects (combos or a custom hold) freely — e.g. [\"A\",\"Right\",\"A:40\",{\"buttons\":[\"Down\",\"B\"],\"frames\":4},\"A\"]. Repeating the same name produces distinct presses, not one long hold, because release frames separate them.",
         },
         frames: {
           type: "integer",
           minimum: 1,
-          default: 1,
+          default: SEQUENCE_HOLD_FRAMES,
           description:
-            "Default frames to hold each press, for entries that don't set their own (default 1). 2-4 is a safe menu-confirm tap; a 1-frame press can be missed by a ROM that skips input polling during animations or transitions.",
+            `Default frames to hold each press, for entries that don't set their own (default ${SEQUENCE_HOLD_FRAMES}). A 1-frame press can be missed by a ROM that skips input polling during animations or transitions.`,
         },
         release_frames: {
           type: "integer",
           minimum: 1,
-          default: 1,
+          default: SEQUENCE_RELEASE_FRAMES,
           description:
-            "Default frames to release all keys between presses, for entries that don't set their own (default 1). This gap is what makes consecutive presses of the SAME button register as separate events; raise it to 2-4 for a ROM that debounces input.",
+            `Default frames to release all keys after each press, for entries that don't set their own (default ${SEQUENCE_RELEASE_FRAMES}). This gap is what makes consecutive presses of the SAME button register as separate events.`,
         },
         wait: {
           type: "boolean",
@@ -580,6 +586,11 @@ const TOOLS: Tool[] = [
           minimum: 1,
           description:
             "Maximum milliseconds to wait when `wait` is true. Defaults to a generous allowance derived from the sequence length (roughly 50ms per frame plus 2s). On timeout the call still succeeds and reports the number of presses left pending rather than throwing.",
+        },
+        screenshot: {
+          type: ["boolean", "string"],
+          description:
+            "Optional. When given, the screen is captured after the whole sequence has run (including the last press's wait) and the image is returned inline, as from mgba_screenshot. `true`: the server names and numbers the file. A short label such as \"boss-forecast\": the same, with the label in the file name. An absolute PNG path (it has a folder separator or ends in .png): saved there, overwriting any file already at that path; the parent folder must exist. Requires `wait` true. If the queue has not drained by the timeout, the screenshot is still taken and the text says so.",
         },
       },
     },
@@ -639,15 +650,21 @@ const TOOLS: Tool[] = [
     description:
       "PURPOSE: Save a native PNG screenshot and return the display as an inline image for visual inspection. " +
       "USAGE: Observe the current screen when visual information would help choose the next action. Does not pause emulation or send controller input. " +
+      "With no `path` the server names the file itself, numbered in the order taken, and never overwrites an earlier one; it goes to the server's screenshot folder (MGBA_SCREENSHOT_DIR), or the system temp directory if none is configured. " +
       "BEHAVIOR: DESTRUCTIVE to `path` if supplied (overwrites without prompt). Errors if `path`'s parent doesn't exist or isn't writable, or if the build doesn't expose screenshot. " +
-      "RETURNS: Saved path and dimensions plus an inline PNG enlarged 3x using nearest-neighbor scaling (720x480 for GBA). The saved native PNG is unchanged.",
+      "RETURNS: One line, 'Screenshot: FILE' (the file name, or the path you supplied), plus an inline PNG enlarged 3x using nearest-neighbor scaling (720x480 for a 240x160 GBA screen). The saved native PNG is unchanged.",
     inputSchema: {
       type: "object",
       properties: {
         path: {
           type: "string",
           description:
-            "Optional absolute PNG path (e.g. C:/temp/snap.png, /tmp/snap.png). Parent must exist; file is overwritten without prompt. Omit to write a uniquely-named file into the system temp directory (%TEMP% on Windows, $TMPDIR on macOS) and return that path.",
+            "Optional absolute PNG path (e.g. C:/temp/snap.png, /tmp/snap.png). Parent must exist; file is overwritten without prompt. Omit to let the server name and number the file.",
+        },
+        label: {
+          type: "string",
+          description:
+            "Optional short label added to a server-chosen file name, e.g. \"boss-forecast\" gives 0042_boss-forecast.png. Ignored when `path` is given.",
         },
       },
       additionalProperties: false,
@@ -949,7 +966,18 @@ export function registerTools(server: Server, mgba: MgbaClient): void {
       }
 
       case "mgba_press_sequence": {
-        const r = await submitSequence(mgba.call.bind(mgba), p);
+        // Everything here is checked before anything is queued, so a bad argument never presses a button.
+        const wantsShot = p.screenshot !== undefined && p.screenshot !== false;
+        if (wantsShot && p.wait === false) {
+          throw new Error("`screenshot` needs `wait` true: with `wait` false the call returns before the presses have run, so the picture would show the screen mid-sequence.");
+        }
+        const presses = expandPresses(p.presses);
+        const shot = await pressScreenshotTarget(p.screenshot);
+        const r = await submitSequence(mgba.call.bind(mgba), {
+          presses,
+          frames: p.frames ?? SEQUENCE_HOLD_FRAMES,
+          release_frames: p.release_frames ?? SEQUENCE_RELEASE_FRAMES,
+        });
 
         if (p.wait === false) {
           return ok(`Queued ${r.queued} press(es), ${r.frames} frames. Queue size: ${r.queue_size}`);
@@ -957,13 +985,13 @@ export function registerTools(server: Server, mgba: MgbaClient): void {
 
         const timeout = (p.timeout_ms as number | undefined) ?? r.frames * 50 + 2000;
         const pending = await waitForInputDrain(mgba, timeout);
-        if (pending > 0) {
-          return ok(
-            `Queued ${r.queued} press(es), ${r.frames} frames — but ${pending} still pending after ${timeout}ms. ` +
-            `Is emulation paused? The queue only drains while frames are running.`,
-          );
-        }
-        return ok(`Executed ${r.queued} press(es) over ${r.frames} frames.`);
+        const summary = pending > 0
+          ? `Queued ${r.queued} press(es), ${r.frames} frames — but ${pending} still pending after ${timeout}ms. ` +
+            `Is emulation paused? The queue only drains while frames are running.`
+          : `Executed ${r.queued} press(es) over ${r.frames} frames.`;
+        if (shot === undefined) return ok(summary);
+
+        return screenshotResult(await mgba.call<string>("screenshot", { path: shot.path }), shot.shown, summary);
       }
 
       case "mgba_advance_frames": {
@@ -989,8 +1017,10 @@ export function registerTools(server: Server, mgba: MgbaClient): void {
       case "mgba_screenshot": {
         // Always supply a path. Omitting it makes bridge.lua fall back to
         // Lua's os.tmpname(), which is unusable on Windows (see fe7.ts).
-        const path: string = (p.path as string | undefined) ?? join(tmpdir(), `mgba-shot-${process.pid}-${Date.now()}.png`);
-        return screenshotResult(await mgba.call<string>("screenshot", { path }));
+        const target = typeof p.path === "string" && p.path !== ""
+          ? { path: p.path, shown: p.path }
+          : await autoScreenshotTarget(p.label);
+        return screenshotResult(await mgba.call<string>("screenshot", { path: target.path }), target.shown);
       }
 
       case "mgba_save_state": {

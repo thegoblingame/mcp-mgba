@@ -29,7 +29,7 @@ import { tmpdir } from "node:os";
 
 // ── Addresses (US release, ROM title FIREEMBLEME / AGB-AE7E) ────────────────
 
-const A = {
+export const A = {
   phase:        0x0202bc07, // u8  0x00 player, 0x40 green/prep, 0x80 enemy
   turn:         0x0202bc08, // u8
   cursorX:      0x0202bbcc, // u16 live cursor, tile coords
@@ -468,7 +468,7 @@ function decodeUnit(b: number[], base: number, slot: number, arrayAddr: number):
  * truncated the roster 30 -> 23 and hid Merlinus, so we scan every slot up to
  * the array's cap and skip holes instead.
  */
-async function readArray(m: MgbaClient, arrayAddr: number): Promise<Unit[]> {
+export async function readArray(m: MgbaClient, arrayAddr: number): Promise<Unit[]> {
   const cap = SLOT_CAP[arrayAddr] ?? 62;
   const bytes = await readRange(m, arrayAddr, cap * UNIT_STRIDE);
   const units: Unit[] = [];
@@ -4991,10 +4991,10 @@ async function verifyThreat(
 // Pick Units screen the screen's own deployed-count desyncs from the array and can strand
 // a unit on the bench (RAM.md, Ch.31x).
 
-const CHAPTER_INDEX_ADDR = 0x0202bc06; // gPlaySt+0x06 — FE8's PlaySt.chapterIndex with the 8 timer bytes removed
+export const CHAPTER_INDEX_ADDR = 0x0202bc06; // gPlaySt+0x06 — FE8's PlaySt.chapterIndex with the 8 timer bytes removed
 // gPlaySt+0x13 — FE8's chapterModeIndex (+0x1B) less the same 8 bytes. 2 in every Eliwood-mode
 // save tested and 3 in every Hector-mode one, each matching the lord the game greys out.
-const GAME_MODE_ADDR = 0x0202bc13;
+export const GAME_MODE_ADDR = 0x0202bc13;
 const MODE_NAME: Record<number, string> = { 1: "lyn", 2: "eliwood", 3: "hector" };
 const KNOWLEDGE_DIR = process.env.FE7_KNOWLEDGE_DIR ?? `${process.env.HOME}/Desktop/repos/llm_plays_fe7`;
 const REQUIRED_UNITS_FILE = process.env.FE7_REQUIRED_UNITS ?? join(KNOWLEDGE_DIR, "required_units.json");
