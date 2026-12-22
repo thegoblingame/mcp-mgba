@@ -37,16 +37,9 @@ The MCP server is a subprocess Claude Code spawns at session start, so a running
 keeps using the old `dist/`. Your change will appear to do nothing, with no error. This is
 the single most time-wasting gotcha in the project.
 
-## Do not edit `lua/bridge.lua`
+## lua
 
-Two reasons, and the second is architectural:
-
-1. It needs mGBA restarted to reload — the old script holds TCP port 8765, so a second copy
-   fails to bind.
-2. **Its handlers run inside mGBA's frame callback.** A handler that waited for frames would
-   stop frames advancing: instant deadlock. This is why all orchestration lives in
-   TypeScript — Node is a separate process and can press a button, poll memory, and press
-   again. Never move waiting logic into Lua.
+never to put waiting logic in bridge.lua, because it deadlocks the emulator.
 
 ## Testing tool changes without restarting
 

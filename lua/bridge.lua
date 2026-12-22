@@ -678,6 +678,21 @@ local server = assert(socket.tcp(), "socket.tcp() failed")
 assert(server:bind(HOST, PORT), "bind failed — port " .. PORT .. " may already be in use")
 assert(server:listen(),         "listen failed")
 
+-- Forget clients[i] so that mGBA closes its socket. Dropping it from the list is not enough:
+-- accept() also registers a per-frame poll callback that keeps the socket referenced, so it
+-- stays open. Past about 1,000 of them mGBA's select() overruns its buffers and segfaults.
+--
+-- Do NOT call sock:close() here. mGBA 0.10.5 closes the descriptor again when the object is
+-- garbage collected, and by then the number may belong to a different, healthy client.
+-- Removing the callback leaves the socket unreferenced; the collector closes it once.
+local function drop_client(i)
+    local sock = table.remove(clients, i).sock
+    if sock._onframecb then
+        callbacks:remove(sock._onframecb)
+        sock._onframecb = nil
+    end
+end
+
 -- ── Per-frame callback ──────────────────────────────────────────────────────
 
 callbacks:add("frame", function()
@@ -728,10 +743,10 @@ callbacks:add("frame", function()
                 i = i + 1
             elseif ok and data == nil then
                 console:log("[mcp-mgba] client disconnected")
-                table.remove(clients, i)
+                drop_client(i)
             else
                 console:log("[mcp-mgba] receive error: " .. tostring(data))
-                table.remove(clients, i)
+                drop_client(i)
             end
         else
             i = i + 1
